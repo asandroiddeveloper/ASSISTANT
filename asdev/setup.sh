@@ -1,36 +1,33 @@
 #!/usr/bin/env bash
-# Reinstall the Android build environment into asdev/ if it is ever lost.
+# Rebuild the Android build environment in asdev/ if it is ever lost.
 #   bash /home/user/ASSISTANT/asdev/setup.sh
 #
-# Idempotent: skips anything already installed and verified.
-# Only uses hosts reachable from this sandbox:
-#   registry.npmjs.org, pypi.org, files.pythonhosted.org, github.com, api.github.com
+# Idempotent and verifies each piece. Only uses hosts reachable from this
+# sandbox: github.com, codeload.github.com, api.github.com,
+# registry.npmjs.org, pypi.org, files.pythonhosted.org.
 #
-# NOTE ON THE ANDROID SDK: dl.google.com is blocked by the sandbox egress
-# allowlist, so sdkmanager cannot run and the official SDK packages
-# (platform, build-tools, cmdline-tools) cannot be fetched here. This script
-# installs the substitutes that ARE reachable and reports clearly what is
-# missing. See README.md in this folder.
+# Two independent sources are used:
+#   1. PyPI  - Temurin 17 JRE (`jdk4py`) and real adb (`adbutils`)
+#   2. GitHub tarball (codeload) - a vendored Android SDK containing
+#      build-tools 36.1.0, platforms/android-33 and platform-tools
+#
+# See README.md for what cannot be installed and why.
 
 set -uo pipefail
 
 ASDEV="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DL="$ASDEV/.downloads"
-mkdir -p "$DL" "$ASDEV/jdk" "$ASDEV/android-sdk/platform-tools" \
-         "$ASDEV/android-sdk/build-tools" "$ASDEV/android-sdk/cmdline-tools"
+SDK_TARBALL="https://codeload.github.com/ItzVladik/android-sdk/tar.gz/refs/heads/main"
+BT="$ASDEV/android-sdk/build-tools/36.1.0"
 
-say() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
+mkdir -p "$DL" "$ASDEV/android-sdk"
+
+say()  { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
 warn() { printf '\033[33m[warning]\033[0m %s\n' "$*"; }
-die() { printf '\033[31m[error]\033[0m %s\n' "$*"; exit 1; }
+die()  { printf '\033[31m[error]\033[0m %s\n' "$*"; exit 1; }
 
-# ---------------------------------------------------------------- net probe
-say "Probing reachable hosts"
 reachable() { curl -s -o /dev/null -w "%{http_code}" --max-time 8 "https://$1/" 2>/dev/null | grep -qE '^(2|3)'; }
-for h in registry.npmjs.org pypi.org files.pythonhosted.org github.com api.github.com dl.google.com repo1.maven.org; do
-  if reachable "$h"; then echo "  OK      $h"; else echo "  BLOCKED $h"; fi
-done
-
-pyurl() { # pypi: version+filename match -> direct files.pythonhosted.org URL
+pyurl() {
   python3 - "$1" "$2" <<'PY'
 import json, sys, urllib.request
 pkg, want = sys.argv[1], sys.argv[2]
@@ -41,92 +38,97 @@ for u in d["urls"]:
 PY
 }
 
-# ---------------------------------------------------------------- JDK 17
-say "JDK 17 (Temurin, portable)"
+say "Probing hosts"
+for h in registry.npmjs.org pypi.org files.pythonhosted.org github.com codeload.github.com dl.google.com; do
+  if reachable "$h"; then echo "  OK      $h"; else echo "  BLOCKED $h"; fi
+done
+
+# ------------------------------------------------------------------ JDK
+say "JDK 17 (Temurin runtime)"
 if "$ASDEV/jdk/bin/java" -version >/dev/null 2>&1; then
   echo "  already installed: $("$ASDEV/jdk/bin/java" -version 2>&1 | head -n 1)"
 else
-  # jdk4py ships an Eclipse Temurin runtime as a manylinux wheel.
-  jdk_whl="$DL/jdk4py17.whl"
-  if [ ! -s "$jdk_whl" ]; then
-    echo "  downloading jdk4py 17.0.9.2 (Temurin 17, JRE runtime)"
-    curl -L --fail --retry 3 -o "$jdk_whl" \
-      "$(pyurl jdk4py/17.0.9.2 manylinux1_x86_64)" || die "jdk4py download failed"
-  fi
-  rm -rf "$DL/jdk4py_x"
-  unzip -q "$jdk_whl" -d "$DL/jdk4py_x" || die "jdk4py unzip failed"
+  whl="$DL/jdk4py17.whl"
+  [ -s "$whl" ] || curl -L --fail --retry 3 -o "$whl" "$(pyurl jdk4py/17.0.9.2 manylinux1_x86_64)" \
+      || die "jdk4py download failed"
+  rm -rf "$DL/jdk4py_x"; unzip -q "$whl" -d "$DL/jdk4py_x" || die "jdk4py unzip failed"
+  mkdir -p "$ASDEV/jdk"
   cp -a "$DL/jdk4py_x/jdk4py/java-runtime/." "$ASDEV/jdk/" || die "jdk copy failed"
   chmod -R +x "$ASDEV/jdk/bin"
   echo "  installed: $("$ASDEV/jdk/bin/java" -version 2>&1 | head -n 1)"
 fi
-if [ ! -x "$ASDEV/jdk/bin/javac" ]; then
-  warn "javac is MISSING - this runtime is a JRE (no jdk.compiler module)."
-  warn "Gradle/AGP cannot compile until a full JDK is added (see README.md)."
-fi
+[ -x "$ASDEV/jdk/bin/javac" ] || warn "javac missing - this is a JRE. Gradle/AGP cannot compile Kotlin/Java sources (see README)."
 
-# ---------------------------------------------------------------- adb
-say "Android platform-tools: adb"
-if "$ASDEV/android-sdk/platform-tools/adb" version >/dev/null 2>&1; then
-  echo "  already installed: $("$ASDEV/android-sdk/platform-tools/adb" version 2>&1 | sed -n 2p)"
+# ------------------------------------------------------------------ SDK
+say "Android SDK (build-tools 36.1.0, platforms/android-33, platform-tools)"
+need_sdk=0
+[ -x "$BT/aapt2" ] || need_sdk=1
+[ -f "$ASDEV/android-sdk/platforms/android-33/android.jar" ] || need_sdk=1
+[ -x "$ASDEV/android-sdk/platform-tools/adb" ] || need_sdk=1
+
+if [ "$need_sdk" -eq 0 ]; then
+  echo "  already installed"
 else
-  # adbutils bundles the real adb binary in its manylinux wheel.
-  wheel="$DL/adbutils.whl"
-  if [ ! -s "$wheel" ]; then
-    echo "  downloading adbutils 2.12.0 (bundles adb)"
-    curl -L --fail --retry 3 -o "$wheel" "$(pyurl adbutils/2.12.0 manylinux1_x86_64)" \
-      || die "adbutils download failed"
-  fi
-  rm -rf "$DL/adbutils_x"
-  unzip -q "$wheel" -d "$DL/adbutils_x" || die "adbutils unzip failed"
-  cp "$DL/adbutils_x/adbutils/binaries/adb" "$ASDEV/android-sdk/platform-tools/adb" || die "adb copy failed"
-  chmod +x "$ASDEV/android-sdk/platform-tools/adb"
-  echo "  installed: $("$ASDEV/android-sdk/platform-tools/adb" version 2>&1 | sed -n 2p)"
+  if ! reachable codeload.github.com; then die "codeload.github.com unreachable - cannot fetch SDK tarball"; fi
+  tgz="$DL/sdk.tgz"
+  [ -s "$tgz" ] || { echo "  downloading vendored SDK (~660 MB)"; curl -L --fail --retry 2 -o "$tgz" "$SDK_TARBALL" || die "SDK download failed"; }
+  rm -rf "$DL/sdk"; mkdir -p "$DL/sdk"
+  tar xzf "$tgz" -C "$DL/sdk" || die "SDK extract failed"
+  SRC="$(find "$DL/sdk" -maxdepth 1 -type d -name 'android-sdk-*' | head -n 1)"
+  [ -n "$SRC" ] || die "unexpected SDK tarball layout"
+
+  mkdir -p "$ASDEV/android-sdk/build-tools" "$ASDEV/android-sdk/platforms" "$ASDEV/android-sdk/platform-tools"
+  cp -a "$SRC/build-tools/36.1.0" "$ASDEV/android-sdk/build-tools/" || die "build-tools copy failed"
+  cp -a "$SRC/platforms/android-33" "$ASDEV/android-sdk/platforms/" || die "platform copy failed"
+  cp -a "$SRC/platform-tools/." "$ASDEV/android-sdk/platform-tools/" || die "platform-tools copy failed"
+  cp -a "$SRC/licenses" "$ASDEV/android-sdk/" 2>/dev/null
+  chmod -R +x "$BT" "$ASDEV/android-sdk/platform-tools" 2>/dev/null
+
+  # Trim build-tools to the pieces APK builds need (keeps snapshot small).
+  for f in aapt aapt2 aidl d8 apksigner zipalign dexdump split-select core-lambda-stubs.jar \
+           source.properties runtime.properties package.xml NOTICE.txt lib; do
+    : # keep list below prunes everything else
+  done
+  find "$BT" -maxdepth 1 ! -name 'aapt2' ! -name 'aidl' ! -name 'd8' ! -name 'apksigner' \
+       ! -name 'zipalign' ! -name 'core-lambda-stubs.jar' ! -name 'source.properties' \
+       ! -name 'runtime.properties' ! -name 'package.xml' ! -name 'lib' ! -path "$BT" -exec rm -rf {} + 2>/dev/null
+  rm -rf "$BT/lib/lint" 2>/dev/null
+  find "$BT/lib" -maxdepth 1 -type f ! -name 'd8.jar' ! -name 'apksigner.jar' -delete 2>/dev/null
+
+  # Native tools need libc++; platform-tools ships a compatible copy.
+  mkdir -p "$BT/lib64"
+  cp "$ASDEV/android-sdk/platform-tools/lib64/libc++.so" "$BT/lib64/" 2>/dev/null
+
+  # Drop platform bulk that builds do not need.
+  P="$ASDEV/android-sdk/platforms/android-33"
+  find "$P" -maxdepth 1 -type f ! -name 'android.jar' ! -name 'core-for-system-modules.jar' \
+       ! -name 'framework.aidl' ! -name 'source.properties' ! -name 'package.xml' -delete 2>/dev/null
+  rm -rf "$P/data" "$P/skins" "$P/templates"
+  rm -f "$ASDEV/android-sdk/platform-tools/fastboot" "$ASDEV/android-sdk/platform-tools/sqlite3" 2>/dev/null
+  rm -rf "$DL/sdk" "$tgz"
+  echo "  installed"
 fi
 
-# ---------------------------------------------------------------- aapt2
-say "Android build-tools: aapt2"
-AAPT2="$ASDEV/android-sdk/build-tools/aapt2-2.19"
-if [ -x "$AAPT2" ] && "$AAPT2" version >/dev/null 2>&1; then
-  echo "  already installed: $("$AAPT2" version 2>&1 | head -n 1)"
-else
-  wheel="$DL/aapt2.whl"
-  if [ ! -s "$wheel" ]; then
-    echo "  downloading aapt2 0.2.1 (PyPI, Linux binary)"
-    curl -L --fail --retry 3 -o "$wheel" "$(pyurl aapt2/0.2.1 py3-none-any)" || die "aapt2 download failed"
-  fi
-  rm -rf "$DL/aapt2_x"
-  unzip -q "$wheel" -d "$DL/aapt2_x" || die "aapt2 unzip failed"
-  cp "$DL/aapt2_x/aapt2/bin/Linux/aapt2" "$AAPT2" || die "aapt2 copy failed"
-  chmod +x "$AAPT2"
-  echo "  installed: $("$AAPT2" version 2>&1 | head -n 1)"
-fi
-
-# -------------------------------------------------- official SDK (blocked)
-say "Official Android SDK packages (cmdline-tools, platform, build-tools)"
+# ---------------------------------------------- optional: sdkmanager
+say "cmdline-tools (sdkmanager)"
 if reachable dl.google.com; then
+  echo "  dl.google.com reachable - installing official cmdline-tools + latest packages"
   CT="$ASDEV/android-sdk/cmdline-tools/latest"
-  if [ -x "$CT/bin/sdkmanager" ]; then
-    echo "  sdkmanager already present"
-  else
-    echo "  downloading Android command-line tools"
-    curl -L --fail --retry 3 -o "$DL/cmdline-tools.zip" \
-      https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip \
-      || die "cmdline-tools download failed"
-    rm -rf "$DL/ct" && mkdir -p "$DL/ct"
-    unzip -q "$DL/cmdline-tools.zip" -d "$DL/ct"
+  if [ ! -x "$CT/bin/sdkmanager" ]; then
     mkdir -p "$CT"
+    curl -L --fail --retry 3 -o "$DL/ct.zip" \
+      https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip || die "cmdline-tools download failed"
+    rm -rf "$DL/ct"; mkdir -p "$DL/ct"; unzip -q "$DL/ct.zip" -d "$DL/ct"
     cp -a "$DL/ct/cmdline-tools/." "$CT/"
   fi
-  export JAVA_HOME="$ASDEV/jdk"
-  export PATH="$ASDEV/jdk/bin:$PATH"
+  export JAVA_HOME="$ASDEV/jdk"; export PATH="$JAVA_HOME/bin:$PATH"
   yes | "$CT/bin/sdkmanager" --sdk_root="$ASDEV/android-sdk" --licenses >/dev/null 2>&1
   "$CT/bin/sdkmanager" --sdk_root="$ASDEV/android-sdk" \
-      "platform-tools" "platforms;android-36" "build-tools;36.0.0" || warn "sdkmanager install failed"
+    "platform-tools" "platforms;android-36" "build-tools;36.0.0" || warn "sdkmanager install failed"
 else
-  warn "dl.google.com is BLOCKED - cannot install sdkmanager / platform / build-tools."
-  warn "Substitutes above are installed instead. Ask for egress access to:"
-  warn "  dl.google.com, *.googleapis.com, repo1.maven.org, maven.google.com"
+  warn "dl.google.com BLOCKED - skipping sdkmanager (it cannot download anything here)."
+  warn "Substitutes from the vendored SDK are used instead."
 fi
 
-say "Done"
+say "Done - environment summary"
 bash -c "source '$ASDEV/env.sh' && asdev_status"

@@ -1,38 +1,47 @@
 #!/usr/bin/env bash
 # Android build environment - source this file.
 #   source /home/user/ASSISTANT/asdev/env.sh
-#
-# Sets JAVA_HOME, ANDROID_HOME, ANDROID_SDK_ROOT, PATH, and GRADLE_USER_HOME.
-# Safe to source repeatedly.
+# Safe to source repeatedly. Run `asdev_status` to see what is available.
 
 ASDEV="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export ASDEV
 
-# --- JDK 17 (Temurin, portable) ---
+# --- JDK 17 (Temurin runtime, portable) ---
 export JAVA_HOME="$ASDEV/jdk"
 export PATH="$JAVA_HOME/bin:$PATH"
 
 # --- Android SDK ---
 export ANDROID_HOME="$ASDEV/android-sdk"
 export ANDROID_SDK_ROOT="$ASDEV/android-sdk"
-export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/build-tools:$PATH"
+BT="$ANDROID_HOME/build-tools/36.1.0"
+export ANDROID_BUILD_TOOLS="$BT"
+export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$BT:$PATH"
+
+# Build-tools native binaries (zipalign, aidl) need libc++.so next to them.
+export LD_LIBRARY_PATH="$BT/lib64:$ANDROID_HOME/platform-tools/lib64:${LD_LIBRARY_PATH:-}"
 
 # --- Gradle ---
-# Gradle comes from each project's wrapper (./gradlew); no standalone install.
-# Keep caches inside asdev/ so they survive with the toolchain.
+# Gradle comes from each project's wrapper (./gradlew); nothing installed here.
 export GRADLE_USER_HOME="$ASDEV/.gradle"
-export PATH="$ASDEV/.gradle/bin:$PATH"
-
-# --- Offline-friendly Maven layout (populated by setup.sh where reachable) ---
-export MAVEN_LOCAL="$ASDEV/.m2/repository"
 
 asdev_status() {
-  echo "ASDEV         : $ASDEV"
-  echo "JAVA_HOME     : $JAVA_HOME"
-  echo "ANDROID_HOME  : $ANDROID_HOME"
-  echo -n "java          : "; java -version 2>&1 | head -n 1 || echo "MISSING"
-  echo -n "javac         : "; (javac -version 2>&1 | head -n 1) || echo "MISSING"
-  echo -n "adb           : "; (adb version 2>&1 | head -n 2 | tail -n 1) || echo "MISSING"
-  echo -n "sdkmanager    : "; (command -v sdkmanager >/dev/null && sdkmanager --version 2>&1 | head -n 1) || echo "MISSING"
-  echo -n "aapt2         : "; ("$ANDROID_HOME/build-tools/aapt2-2.19" version 2>&1 | head -n 1) || echo "MISSING"
+  echo "ASDEV          : $ASDEV"
+  echo "JAVA_HOME      : $JAVA_HOME"
+  echo "ANDROID_HOME   : $ANDROID_HOME"
+  echo "BUILD TOOLS    : $ANDROID_BUILD_TOOLS"
+  echo
+  printf '%-14s ' java;       java -version 2>&1 | head -n 1
+  if javac -version >/dev/null 2>&1; then
+    printf '%-14s ' javac; javac -version 2>&1 | head -n 1
+  else
+    printf '%-14s %s\n' javac "MISSING (JRE only - no compiler)"
+  fi
+  printf '%-14s ' adb;        adb version 2>&1 | sed -n 2p
+  printf '%-14s ' aapt2;      "$BT/aapt2" version 2>&1 | head -n 1
+  printf '%-14s ' d8;         "$BT/d8" --version 2>&1 | head -n 1
+  printf '%-14s ' apksigner;  "$BT/apksigner" --version 2>&1 | head -n 1
+  printf '%-14s ' zipalign;   ("$BT/zipalign" 2>&1 | head -n 1)
+  printf '%-14s %s\n' aidl "$("$BT/aidl" --version 2>&1 | grep -o 'built for platform SDK version.*' | head -n 1)"
+  printf '%-14s ' android.jar; ls -lh "$ANDROID_HOME/platforms/android-33/android.jar" 2>/dev/null | awk '{print $5" (API 33)"}' || echo MISSING
+  printf '%-14s ' sdkmanager; (command -v sdkmanager >/dev/null && sdkmanager --version 2>&1 | head -n 1) || echo "not installed (see README)"
 }
