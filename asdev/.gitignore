@@ -3,7 +3,6 @@
 jdk/
 android-sdk/
 kotlin/
-.shims/
 .gradle/
 .m2/
 .downloads/

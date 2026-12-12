@@ -14,14 +14,16 @@ export PATH="$JAVA_HOME/bin:$PATH"
 # The JDK here is a JRE (no jdk.compiler). ECJ (Eclipse Compiler for Java) is a
 # full Java 17 compiler that runs on a plain JRE, exposed as a `javac` shim.
 export ECJ_JAR="$ASDEV/android-sdk/build-tools/36.1.0/lib/ecj.jar"
-export PATH="$ASDEV/.shims:$PATH"
 
 # --- Android SDK ---
 export ANDROID_HOME="$ASDEV/android-sdk"
 export ANDROID_SDK_ROOT="$ASDEV/android-sdk"
 BT="$ANDROID_HOME/build-tools/36.1.0"
 export ANDROID_BUILD_TOOLS="$BT"
-export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$BT:$PATH"
+export ANDROID_PLATFORM="${ANDROID_PLATFORM:-$ANDROID_HOME/platforms/android-35}"
+export ANDROID_JAR="$ANDROID_HOME/platforms/android-35/android.jar"
+# .shims first: it holds the javac (ECJ) and sdkmanager wrappers.
+export PATH="$ASDEV/.shims:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$BT:$PATH"
 
 # Build-tools native binaries (zipalign, aidl) need libc++.so next to them.
 export LD_LIBRARY_PATH="$BT/lib64:$ANDROID_HOME/platform-tools/lib64:${LD_LIBRARY_PATH:-}"
@@ -53,6 +55,8 @@ asdev_status() {
   printf '%-14s ' zipalign;   ("$BT/zipalign" 2>&1 | head -n 1)
   printf '%-14s %s\n' aidl "$("$BT/aidl" --version 2>&1 | grep -o 'built for platform SDK version.*' | head -n 1)"
   printf '%-14s ' kotlinc; ("$KOTLIN_HOME/bin/kotlinc" -version 2>&1 | head -n 1)
-  printf '%-14s ' android.jar; ls -lh "$ANDROID_HOME/platforms/android-33/android.jar" 2>/dev/null | awk '{print $5" (API 33)"}' || echo MISSING
-  printf '%-14s ' sdkmanager; (command -v sdkmanager >/dev/null && sdkmanager --version 2>&1 | head -n 1) || echo "not installed (see README)"
+  printf '%-14s ' android.jar; ls -lh "$ANDROID_HOME/platforms/android-35/android.jar" 2>/dev/null | awk '{print $5" (API 35)"}' || echo MISSING
+  printf '%-14s ' sdkmanager; (command -v sdkmanager >/dev/null && sdkmanager --version 2>&1 | grep -v Warning | head -n 1) || echo "not installed"
+  echo "  platforms:  $(ls "$ANDROID_HOME/platforms" 2>/dev/null | tr '\n' ' ')"
+  echo "  build-tools: $(ls "$ANDROID_HOME/build-tools" 2>/dev/null | tr '\n' ' ')"
 }

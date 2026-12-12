@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# sdkmanager wrapper.
+# The vendored cmdline-tools are 4.0.0, which predates `--list_installed`
+# (added in cmdline-tools 9+). This wrapper accepts that flag and answers it
+# from the installed section of `--list`, so the documented command works.
+ASDEV="${ASDEV:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+export ANDROID_HOME="${ANDROID_HOME:-$ASDEV/android-sdk}"
+REAL="$ASDEV/android-sdk/cmdline-tools/latest/bin/sdkmanager"
+
+for a in "$@"; do
+  if [ "$a" = "--list_installed" ]; then
+    "$REAL" --list 2>&1 \
+      | sed 's/\r/\n/g' \
+      | grep -v '^Warning:' \
+      | sed -n '/Installed packages:/,/^$/p' \
+      | sed 's/[[:space:]]*$//' \
+      | grep -v '^$'
+    exit 0
+  fi
+done
+exec "$REAL" "$@"

@@ -110,6 +110,54 @@ else
 fi
 
 # ---------------------------------------------- optional: sdkmanager
+# --------------------------------- extra SDK: API 35 + build-tools 35 + cmdline-tools
+# The main vendored tarball only carries android-33/build-tools 36.1.0. Two more
+# repos vendored real (non-LFS) SDK trees:
+#   serkenn/Android-OTP-to-Python      -> platforms/android-35, build-tools/35.0.0 (Linux)
+#   kansas1295/optapp                  -> cmdline-tools/latest (sdkmanager 4.0.0)
+say "Extra SDK packages: platform 35, build-tools 35.0.0, cmdline-tools"
+if [ -f "$ASDEV/android-sdk/platforms/android-35/android.jar" ] \
+   && [ -x "$ASDEV/android-sdk/cmdline-tools/latest/bin/sdkmanager" ]; then
+  echo "  already installed"
+else
+  if [ ! -f "$ASDEV/android-sdk/platforms/android-35/android.jar" ] \
+     || [ ! -x "$ASDEV/android-sdk/build-tools/35.0.0/aapt2" ]; then
+    echo "  downloading API 35 SDK (~128 MB tarball)"
+    curl -L --fail --retry 2 -o "$DL/sdk35.tgz" \
+      "https://codeload.github.com/serkenn/Android-OTP-to-Python/tar.gz/refs/heads/main" || die "API35 tarball failed"
+    rm -rf "$DL/s35"; mkdir -p "$DL/s35"; tar xzf "$DL/sdk35.tgz" -C "$DL/s35"
+    S35="$(find "$DL/s35" -maxdepth 1 -type d -name 'Android-*' | head -n 1)"
+    [ -n "$S35" ] || die "unexpected API35 layout"
+    cp -a "$S35/platforms/android-35" "$ASDEV/android-sdk/platforms/" 2>/dev/null
+    cp -a "$S35/build-tools/35.0.0" "$ASDEV/android-sdk/build-tools/" 2>/dev/null
+    P35="$ASDEV/android-sdk/platforms/android-35"
+    find "$P35" -maxdepth 1 -type f ! -name 'android.jar' ! -name 'core-for-system-modules.jar' \
+         ! -name 'framework.aidl' ! -name 'source.properties' ! -name 'package.xml' -delete 2>/dev/null
+    rm -rf "$P35/data" "$P35/skins" "$P35/templates"
+    B35="$ASDEV/android-sdk/build-tools/35.0.0"
+    find "$B35" -maxdepth 1 ! -name 'aapt2' ! -name 'aidl' ! -name 'd8' ! -name 'apksigner' \
+         ! -name 'zipalign' ! -name 'core-lambda-stubs.jar' ! -name 'source.properties' \
+         ! -name 'runtime.properties' ! -name 'package.xml' ! -name 'lib' ! -path "$B35" -exec rm -rf {} + 2>/dev/null
+    find "$B35/lib" -maxdepth 1 -type f ! -name 'd8.jar' ! -name 'apksigner.jar' -delete 2>/dev/null
+    mkdir -p "$B35/lib64"; cp "$ASDEV/android-sdk/platform-tools/lib64/libc++.so" "$B35/lib64/" 2>/dev/null
+  fi
+  if [ ! -x "$ASDEV/android-sdk/cmdline-tools/latest/bin/sdkmanager" ]; then
+    echo "  downloading cmdline-tools (~208 MB tarball)"
+    curl -L --fail --retry 2 -o "$DL/optapp.tgz" \
+      "https://codeload.github.com/kansas1295/optapp/tar.gz/refs/heads/main" || die "cmdline-tools tarball failed"
+    rm -rf "$DL/z"; mkdir -p "$DL/z"; tar xzf "$DL/optapp.tgz" -C "$DL/z"
+    ZD="$(find "$DL/z" -maxdepth 1 -type d -name '*optapp*' | head -n 1)"
+    [ -n "$ZD" ] || die "unexpected optapp layout"
+    mkdir -p "$ASDEV/android-sdk/cmdline-tools"
+    cp -a "$ZD/cmdline-tools/." "$ASDEV/android-sdk/cmdline-tools/" 2>/dev/null
+    rm -rf "$ASDEV/android-sdk/cmdline-tools/latest/lib/external/lint-psi" \
+           "$ASDEV/android-sdk/cmdline-tools/latest/lib/lint" 2>/dev/null
+    chmod -R +x "$ASDEV/android-sdk/cmdline-tools/latest/bin" 2>/dev/null
+  fi
+  rm -rf "$DL/s35" "$DL/z" "$DL/sdk35.tgz" "$DL/optapp.tgz"
+  echo "  installed"
+fi
+
 # ------------------------------------------------- Java compiler (ECJ)
 # The JDK available here is a JRE: it has no jdk.compiler module, so no javac.
 # ECJ (Eclipse Compiler for Java) is a complete Java 17 compiler that runs on a
@@ -176,7 +224,13 @@ else
 fi
 
 say "cmdline-tools (sdkmanager)"
-if reachable dl.google.com; then
+if [ -x "$ASDEV/android-sdk/cmdline-tools/latest/bin/sdkmanager" ]; then
+  echo "  sdkmanager present (vendored 4.0.0)"
+  echo "  installed: $(ANDROID_HOME="$ASDEV/android-sdk" "$ASDEV/android-sdk/cmdline-tools/latest/bin/sdkmanager" --version 2>/dev/null | grep -v Warning | head -n 1)"
+  if ! reachable dl.google.com; then
+    warn "dl.google.com BLOCKED - sdkmanager cannot install NEW packages, but it lists local ones."
+  fi
+elif reachable dl.google.com; then
   echo "  dl.google.com reachable - installing official cmdline-tools + latest packages"
   CT="$ASDEV/android-sdk/cmdline-tools/latest"
   if [ ! -x "$CT/bin/sdkmanager" ]; then

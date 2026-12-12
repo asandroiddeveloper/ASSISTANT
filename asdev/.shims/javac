@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# javac shim -> ECJ, because this sandbox's JDK is a JRE with no compiler.
+ASDEV="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+exec "$ASDEV/android-sdk/build-tools/36.1.0/ecj" "$@"
