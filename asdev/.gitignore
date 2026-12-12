@@ -1,0 +1,6 @@
+# Toolchain binaries are rebuilt by setup.sh - never commit them.
+jdk/
+android-sdk/
+.gradle/
+.m2/
+.downloads/
