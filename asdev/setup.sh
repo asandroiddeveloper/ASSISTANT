@@ -57,7 +57,7 @@ else
   chmod -R +x "$ASDEV/jdk/bin"
   echo "  installed: $("$ASDEV/jdk/bin/java" -version 2>&1 | head -n 1)"
 fi
-[ -x "$ASDEV/jdk/bin/javac" ] || warn "javac missing - this is a JRE. Gradle/AGP cannot compile Kotlin/Java sources (see README)."
+# javac is provided later as an ECJ shim (the JDK itself is a JRE).
 
 # ------------------------------------------------------------------ SDK
 say "Android SDK (build-tools 36.1.0, platforms/android-33, platform-tools)"
@@ -110,6 +110,71 @@ else
 fi
 
 # ---------------------------------------------- optional: sdkmanager
+# ------------------------------------------------- Java compiler (ECJ)
+# The JDK available here is a JRE: it has no jdk.compiler module, so no javac.
+# ECJ (Eclipse Compiler for Java) is a complete Java 17 compiler that runs on a
+# plain JRE. It is pulled from the Eclipse JDT language-server npm package and
+# exposed as a `javac` shim on PATH.
+export JAVA_HOME="$ASDEV/jdk"
+export PATH="$JAVA_HOME/bin:$PATH"
+
+say "Java compiler (ECJ, javac replacement)"
+if [ -f "$BT/lib/ecj.jar" ] && [ -x "$ASDEV/.shims/javac" ]; then
+  echo "  already installed: $("$ASDEV/.shims/javac" -version 2>&1 | head -n 1 | cut -c1-60)"
+else
+  echo "  downloading Eclipse JDT language server (provides ECJ)"
+  curl -L --fail --retry 3 -o "$DL/jls.tgz" \
+    "https://registry.npmjs.org/@vscjava/java-language-server/-/java-language-server-0.1.2.tgz" \
+    || die "JDT language server download failed"
+  rm -rf "$DL/jls"; mkdir -p "$DL/jls"; tar xzf "$DL/jls.tgz" -C "$DL/jls"
+  ECJ_SRC="$(find "$DL/jls" -name 'org.eclipse.jdt.core.compiler.batch_*.jar' | head -n 1)"
+  [ -n "$ECJ_SRC" ] || die "ECJ jar not found in language-server package"
+  mkdir -p "$BT/lib"
+  cp "$ECJ_SRC" "$BT/lib/ecj.jar" || die "ECJ copy failed"
+
+  mkdir -p "$ASDEV/.shims"
+  cat > "$BT/ecj" <<'WRAP'
+#!/usr/bin/env bash
+# ECJ - Eclipse Compiler for Java. Drop-in javac replacement for this sandbox.
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+exec "${JAVA_HOME:-$HERE/../../../jdk}/bin/java" -jar "$HERE/lib/ecj.jar" "$@"
+WRAP
+  chmod +x "$BT/ecj"
+
+  cat > "$ASDEV/.shims/javac" <<'SHIM'
+#!/usr/bin/env bash
+# javac shim -> ECJ, because this sandbox's JDK is a JRE with no compiler.
+ASDEV="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+exec "$ASDEV/android-sdk/build-tools/36.1.0/ecj" "$@"
+SHIM
+  chmod +x "$ASDEV/.shims/javac"
+  echo "  installed: $("$ASDEV/.shims/javac" -version 2>&1 | head -n 1 | cut -c1-60)"
+fi
+
+# --------------------------------------------------- Kotlin compiler
+say "Kotlin compiler"
+if [ -x "$ASDEV/kotlin/bin/kotlinc" ] && "$ASDEV/kotlin/bin/kotlinc" -version >/dev/null 2>&1; then
+  echo "  already installed: $("$ASDEV/kotlin/bin/kotlinc" -version 2>&1 | head -n 1)"
+else
+  echo "  downloading kotlin-compiler 2.5.0 (npm)"
+  curl -L --fail --retry 3 -o "$DL/kc.tgz" \
+    "https://registry.npmjs.org/kotlin-compiler/-/kotlin-compiler-2.5.0.tgz" || die "kotlin-compiler download failed"
+  rm -rf "$DL/kc"; mkdir -p "$DL/kc"; tar xzf "$DL/kc.tgz" -C "$DL/kc"
+  SRC_KC="$(find "$DL/kc" -maxdepth 2 -type d -name lib | head -n 1)"
+  [ -n "$SRC_KC" ] || die "kotlinc lib dir not found"
+  mkdir -p "$ASDEV/kotlin/lib" "$ASDEV/kotlin/bin"
+  cp -a "$(dirname "$SRC_KC")/bin/." "$ASDEV/kotlin/bin/" 2>/dev/null
+  for f in "$SRC_KC"/*; do
+    b=$(basename "$f")
+    case "$b" in *.klib|*-sources.jar) continue ;; esac
+    cp -a "$f" "$ASDEV/kotlin/lib/"
+  done
+  rm -f "$ASDEV/kotlin/bin"/*.bat "$ASDEV/kotlin/bin/kotlinc-js"* "$ASDEV/kotlin/bin/kotlinc-wasm"* 2>/dev/null
+  chmod +x "$ASDEV/kotlin/bin/"* 2>/dev/null
+  echo "  installed: $("$ASDEV/kotlin/bin/kotlinc" -version 2>&1 | head -n 1)"
+fi
+
 say "cmdline-tools (sdkmanager)"
 if reachable dl.google.com; then
   echo "  dl.google.com reachable - installing official cmdline-tools + latest packages"
