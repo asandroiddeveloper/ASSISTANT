@@ -1,96 +1,103 @@
 # asdev — Android build environment
 
 Persistent location: `/home/user/ASSISTANT/asdev/`
-Size: **123 MB / 102 files** — comfortably inside the ~128 MB snapshot cap.
 
-## Load it in a new chat
+**Only `env.sh`, `setup.sh` and this README persist.** Toolchain binaries are
+gitignored and do **not** survive between chats — a fresh sandbox starts with
+just these three files. Run `setup.sh` once per new chat to restore everything.
 
-```bash
-source /home/user/ASSISTANT/asdev/env.sh
-asdev_status
-```
-
-The shell profile (`~/.bashrc`) does **not** persist between chats, so this
-`source` line is required at the start of every new session.
-
-## Restore it if the folder is lost
+## Install / restore (first command of every new chat)
 
 ```bash
-bash /home/user/ASSISTANT/asdev/setup.sh
+bash /home/user/ASSISTANT/asdev/setup.sh     # ~70 s, rebuilds toolchain
+source /home/user/ASSISTANT/asdev/env.sh     # loads the environment
+asdev_status                                 # what's available
 ```
 
-Idempotent — it verifies each component and only rebuilds what is missing.
+`setup.sh` is idempotent — it verifies each component and skips what already
+exists. It works from a clean folder.
+
+The shell profile (`~/.bashrc`) does **not** persist, so `source env.sh` is
+required each session.
 
 ## Installed
 
-| Component | Version | Path |
+| Component | Version | Source |
 |---|---|---|
-| Java runtime (Eclipse Temurin 17, from `jdk4py` wheel) | 17.0.9+9 | `asdev/jdk/bin/java` |
-| adb (from vendored SDK) | 36.0.2 / ADB 1.0.41 | `asdev/android-sdk/platform-tools/adb` |
-| **build-tools** | **36.1.0** | `asdev/android-sdk/build-tools/36.1.0` |
-| — `aapt2` | 2.20-14042983 | ✅ works |
-| — `d8` | 9.0.3-dev | ✅ works |
-| — `apksigner` | 0.9 | ✅ works |
-| — `zipalign` | 36.1.0 | ✅ works |
-| — `aidl` | SDK 36 | ✅ works |
-| **platform** | **android-33 (API 33)** | `asdev/android-sdk/platforms/android-33/android.jar` (26 MB) |
-| cmdline-tools / `sdkmanager` | — | ❌ not installed (see below) |
-| `javac` (Java compiler) | — | ❌ **missing** (JRE only) |
+| Java runtime (Eclipse Temurin 17) | 17.0.9+9 | PyPI `jdk4py` |
+| **Java compiler — ECJ** (javac replacement) | 3.45.0 / v20260224 | npm `@vscjava/java-language-server` |
+| **Kotlin compiler** | 2.5.0 | npm `kotlin-compiler` |
+| build-tools | 36.1.0 | codeload tarball |
+| — `aapt2` | 2.20-14042983 | ✅ |
+| — `d8` | 9.0.3-dev | ✅ |
+| — `apksigner` | 0.9 | ✅ |
+| — `zipalign` / `aidl` | 36.1.0 / SDK 36 | ✅ |
+| platform (android.jar) | API 33 | ✅ |
+| adb | 36.0.2 / ADB 1.0.41 | ✅ |
 
-`env.sh` exports `JAVA_HOME`, `ANDROID_HOME`, `ANDROID_SDK_ROOT`,
-`ANDROID_BUILD_TOOLS`, `PATH`, `LD_LIBRARY_PATH` (needed by `zipalign`/`aidl`
-for `libc++.so`) and `GRADLE_USER_HOME`.
+### Why ECJ instead of javac
 
-## Missing pieces and exactly why
+The reachable JDK is a **JRE** — it has no `jdk.compiler` module, so there is no
+real `javac`. Every route to a full JDK was tried and blocked (see below).
+
+**ECJ** (Eclipse Compiler for Java) is a complete Java 17 compiler written in
+Java, so it runs on a plain JRE. `setup.sh` installs it and drops a `javac`
+shim on `PATH`, so ordinary `javac ...` commands work:
+
+```bash
+javac -version
+# Eclipse Compiler for Java(TM) v20260224-0835, 3.45.0
+
+javac -source 17 -target 17 -cp "$ANDROID_HOME/platforms/android-33/android.jar" -d out src/*.java
+```
+
+The Kotlin compiler also bundles `compose-compiler-plugin.jar`, so Jetpack
+Compose sources compile too.
+
+## Verified end-to-end
+
+Java and Kotlin both compile against `android.jar` and dex successfully:
+
+```
+A.java  --javac(ECJ)--> demo/A.class ┐
+B.kt    --kotlinc-----> demo/B.class ┴--> d8 --> classes.dex  ✅
+```
+
+Also verified: `aapt2 compile` on resources, `apksigner`, `zipalign`, `adb`.
+
+## Missing: sdkmanager, newer platforms, Gradle
 
 The sandbox allowlist permits only `github.com`, `codeload.github.com`,
 `api.github.com`, `registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`.
-Everything below returns `Empty reply from server` / `SSL_ERROR_SYSCALL`:
+These return `Empty reply from server` / `SSL_ERROR_SYSCALL`:
 
 | Host | Needed for | Status |
 |---|---|---|
-| `dl.google.com` | official SDK packages, `sdkmanager` downloads | **blocked** |
+| `dl.google.com` | `sdkmanager`, platform 36, build-tools 36.0.0 | **blocked** |
 | `maven.google.com` | Android Gradle Plugin | blocked |
-| `repo1.maven.org` | Kotlin / AndroidX / Gradle deps | blocked |
-| `services.gradle.org` | the Gradle version `gradlew` downloads | blocked |
-| `release-assets.githubusercontent.com` | GitHub release downloads (Temurin JDK tarball) | blocked |
+| `repo1.maven.org` | Kotlin/AndroidX/Gradle deps | blocked |
+| `services.gradle.org` | the Gradle that `gradlew` downloads | blocked |
+| `release-assets.githubusercontent.com` | GitHub release downloads (Temurin JDK) | blocked |
 
-### 1. `javac` — the blocker for compiling
+Consequences:
 
-Every route was tested and exhausted:
+- **`sdkmanager` not installed.** It runs, but a real install reports
+  `Warning: Failed to download any source lists!` /
+  `Failed to find package 'platforms;android-36'`. Dead weight here.
+- **API 33 is the newest platform available** — it was the newest in the
+  reachable vendored SDK.
+- **Gradle cannot bootstrap.** `./gradlew` needs `services.gradle.org`, and
+  AGP/AndroidX need the Maven repos. So full `gradlew assembleDebug` is not
+  possible; the individual tools above are.
 
-- Temurin / Corretto / Zulu tarballs → GitHub release assets → **blocked**.
-- npm bundles (`jdk4py`, `@spcookie/erii-runtime-linux-x64`,
-  `@xpathy/selenium-mcp-linux-x64`) → **all ship a JRE**; `jdk.compiler`
-  module is absent: `FindException: Module jdk.compiler not found`.
-- PyPI `jdk4py` JDK 17 → runtime only, no `bin/javac`.
-- Repos vendoring a directory named `jdk/` (`iron-software/iron-software.github.io`,
-  `Made9Ts/Game_version_1.0`, `Thomas-Beard/IR-Semantic-Analysis-AI`,
-  `Shenan12/python-ml-course`, `moaz-zawra/TaskManagerApp`, …) → every JDK file
-  is a **Git LFS pointer** (`version https://git-lfs.github.com/spec/v1`,
-  `size N`), never the real binary. The LFS batch API at
-  `github.com/<repo>.git/info/lfs/objects/batch` returns
-  `403 Resource not accessible by integration`, so the objects cannot be pulled.
-
-Without `javac`, Gradle/AGP cannot compile Kotlin or Java sources. The rest of
-the pipeline (`aapt2`, `d8`, `zipalign`, `apksigner`, `adb`) is functional.
-
-### 2. `sdkmanager` — installed, then removed
-
-It was installed and does run (cmdline-tools 12.0), but on a real install it
-reports `Warning: Failed to download any source lists!` and
-`Failed to find package 'platforms;android-36'` — it is useless without
-`dl.google.com`. It was removed to stay under the size cap. `setup.sh` will
-install it automatically the moment `dl.google.com` becomes reachable.
-
-### 3. Newer platform than API 33
-
-Only `android-33` (plus 25 and 29) existed in the reachable vendored SDK
-tarball. `android-36` requires `dl.google.com`.
+A full JDK with real `javac` remains unobtainable: every JDK tarball lives on a
+blocked host, all npm/PyPI Java bundles are JRE-only, and every repo vendoring a
+`jdk/` tree stores it as Git LFS pointers whose batch API returns
+`403 Resource not accessible by integration`.
 
 ## To get a complete environment
 
-Ask Arena to allow these hosts, then run `setup.sh`:
+Ask Arena to allow these hosts, then re-run `setup.sh`:
 
 ```
 dl.google.com
@@ -101,13 +108,12 @@ services.gradle.org
 release-assets.githubusercontent.com
 ```
 
-`setup.sh` already contains the full path for that case: official
-cmdline-tools, licence acceptance, `sdkmanager "platform-tools"
-"platforms;android-36" "build-tools;36.0.0"`.
+`setup.sh` already contains the path used in that case: official cmdline-tools,
+licence acceptance, and `sdkmanager "platform-tools" "platforms;android-36"
+"build-tools;36.0.0"`.
 
 ## Notes
 
-- Gradle is intentionally not installed — each project supplies it via `gradlew`.
-  `GRADLE_USER_HOME` points at `asdev/.gradle` so caches persist with the toolchain.
-- Binaries are **not** committed to git (see `.gitignore`); only the scripts are.
-  `setup.sh` rebuilds the toolchain from the two reachable sources.
+- Gradle is intentionally not installed — projects supply it via `gradlew`.
+  `GRADLE_USER_HOME` points at `asdev/.gradle`.
+- Only the three text files are tracked in git; all binaries are gitignored.

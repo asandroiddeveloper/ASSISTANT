@@ -1,6 +1,9 @@
 # Toolchain binaries are rebuilt by setup.sh - never commit them.
+# Only env.sh, setup.sh and README.md are tracked.
 jdk/
 android-sdk/
+kotlin/
+.shims/
 .gradle/
 .m2/
 .downloads/
